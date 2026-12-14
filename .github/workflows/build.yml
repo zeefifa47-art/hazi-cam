@@ -16,13 +16,24 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Cari folder project
+      - name: Siapkan project
         id: proj
         run: |
-          f=$(find . -name settings.gradle.kts | head -n 1)
+          f=$(find . -name settings.gradle.kts -not -path './.git/*' | head -n 1)
           if [ -z "$f" ]; then
-            echo "settings.gradle.kts tidak ditemukan di repo"
-            exit 1
+            z=$(find . -maxdepth 2 -iname '*.zip' -not -path './.git/*' | head -n 1)
+            if [ -z "$z" ]; then
+              echo "Tidak ada project maupun file zip di repo. Isi repo:"
+              git ls-files | head -50
+              exit 1
+            fi
+            mkdir -p _unzipped
+            unzip -q "$z" -d _unzipped
+            f=$(find _unzipped -name settings.gradle.kts | head -n 1)
+            if [ -z "$f" ]; then
+              echo "settings.gradle.kts tidak ada di dalam zip"
+              exit 1
+            fi
           fi
           echo "dir=$(dirname "$f")" >> "$GITHUB_OUTPUT"
 
