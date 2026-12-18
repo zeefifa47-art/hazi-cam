@@ -56,13 +56,32 @@ jobs:
           mkdir -p dist
           cp app/build/outputs/apk/debug/app-debug.apk dist/HaziCam-debug.apk
           cp app/build/outputs/apk/release/app-release.apk dist/HaziCam-release.apk
+          cd dist && sha256sum *.apk > SHA256.txt && ls -l
 
       - uses: actions/upload-artifact@v4
         with:
           name: HaziCam-APK
           path: ${{ steps.proj.outputs.dir }}/dist/*.apk
+          compression-level: 0
 
-      - name: Publish release
+      - name: Pindahkan tag latest
+        if: github.event_name != 'pull_request' && !startsWith(github.ref, 'refs/tags/v')
+        run: |
+          git tag -f latest
+          git push -f origin latest
+
+      - name: Rilis build terbaru
+        if: github.event_name != 'pull_request' && !startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: HaziCam (build terbaru)
+          prerelease: true
+          files: |
+            ${{ steps.proj.outputs.dir }}/dist/*.apk
+            ${{ steps.proj.outputs.dir }}/dist/SHA256.txt
+
+      - name: Rilis versi
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
