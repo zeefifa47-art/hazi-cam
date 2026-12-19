@@ -20,16 +20,15 @@ jobs:
 
       - name: Siapkan project
         id: proj
+        shell: bash
         run: |
           set -e
-          # zip terbaru di repo (berdasarkan waktu commit)
           z=""; zt=0
           while IFS= read -r f; do
             t=$(git log -1 --format=%ct -- "$f")
             if [ "$t" -gt "$zt" ]; then zt=$t; z="$f"; fi
           done < <(git ls-files | grep -i '\.zip$' || true)
 
-          # folder project terbaru di repo
           d=""; dt=0
           while IFS= read -r f; do
             dir=$(dirname "$f")
@@ -41,10 +40,14 @@ jobs:
           echo "folder project: ${d:-tidak ada} ($dt)"
 
           if [ -n "$z" ] && { [ -z "$d" ] || [ "$zt" -ge "$dt" ]; }; then
-            rm -rf _unzipped; mkdir _unzipped
+            rm -rf _unzipped
+            mkdir _unzipped
             unzip -q "$z" -d _unzipped
             f=$(find _unzipped -name settings.gradle.kts | head -n 1)
-            [ -n "$f" ] || { echo "settings.gradle.kts tidak ada di dalam $z"; exit 1; }
+            if [ -z "$f" ]; then
+              echo "settings.gradle.kts tidak ada di dalam $z"
+              exit 1
+            fi
             d=$(dirname "$f")
             echo "Memakai zip: $z"
           elif [ -n "$d" ]; then
@@ -58,6 +61,7 @@ jobs:
 
       - name: Periksa kelengkapan file
         working-directory: ${{ steps.proj.outputs.dir }}
+        shell: bash
         run: |
           missing=""
           for f in \
@@ -85,7 +89,116 @@ jobs:
             app/src/main/res/values/colors.xml \
             app/src/main/res/values/strings.xml \
             app/src/main/res/values/themes.xml ; do
-            [ -f "$f" ] || missing="$missing$f"$'\n'
+            if [ ! -f "$f" ]; then missing="$missing$f"$'\n'; fi
           done
           echo "=== Daftar file project ==="
-          find app -t
+          ls -R app | head -200 || true
+          if [ -n "$missing" ]; then
+            {
+              echo "## File project tidak lengkap"
+              echo "Folder yang dipakai: ${{ steps.proj.outputs.dir }}"
+              echo '```'
+              printf '%s' "$missing"
+              echo '```'
+              echo "Upload ulang HaziCam.zip utuh ke root repo, jangan diekstrak."
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "FILE HILANG:"
+            printf '%s' "$missing"
+            exit 1
+          fi
+          echo "Semua file wajib ada."
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build debug dan release APK
+        id: build
+        working-directory: ${{ steps.proj.outputs.dir }}
+        shell: bash
+        run: |
+          set +e
+          gradle assembleDebug assembleRelease --console=plain --stacktrace > build.log 2>&1
+          code=$?
+          set -e
+          echo "exit=$code" >> "$GITHUB_OUTPUT"
+          echo "Gradle selesai dengan kode $code"
+          exit 0
+
+      - name: Ringkasan error
+        if: always()
+        working-directory: ${{ steps.proj.outputs.dir }}
+        shell: bash
+        run: |
+          [ -f build.log ] || exit 0
+          {
+            echo "## Hasil build"
+            echo
+            echo "Kode keluar Gradle: ${{ steps.build.outputs.exit }}"
+            echo
+            echo "### Error kompilasi"
+            echo '```'
+            grep -E '^e: |AAPT|error:' build.log | sed -e 's#file://[^ ]*/app/#app/#' -e 's#^e: ##' | fold -w 95 | head -80 || true
+            echo '```'
+            echo
+            echo "### Penyebab dari Gradle"
+            echo '```'
+            grep -A10 'What went wrong' build.log | fold -w 95 | head -30 || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-log
+          path: ${{ steps.proj.outputs.dir }}/build.log
+          if-no-files-found: ignore
+
+      - name: Gagalkan job kalau build gagal
+        if: steps.build.outputs.exit != '0'
+        run: exit 1
+
+      - name: Rename APK
+        working-directory: ${{ steps.proj.outputs.dir }}
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk dist/HaziCam-debug.apk
+          cp app/build/outputs/apk/release/app-release.apk dist/HaziCam-release.apk
+          cd dist
+          sha256sum *.apk > SHA256.txt
+          ls -l
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HaziCam-APK
+          path: ${{ steps.proj.outputs.dir }}/dist/*.apk
+          compression-level: 0
+
+      - name: Pindahkan tag latest
+        if: github.event_name != 'pull_request' && !startsWith(github.ref, 'refs/tags/v')
+        run: |
+          git tag -f latest
+          git push -f origin latest
+
+      - name: Rilis build terbaru
+        if: github.event_name != 'pull_request' && !startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: HaziCam (build terbaru)
+          prerelease: true
+          files: |
+            ${{ steps.proj.outputs.dir }}/dist/*.apk
+            ${{ steps.proj.outputs.dir }}/dist/SHA256.txt
+
+      - name: Rilis versi
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ steps.proj.outputs.dir }}/dist/*.apk
