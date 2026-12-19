@@ -46,9 +46,49 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Build debug and release APK
+      - name: Build debug dan release APK
+        id: build
         working-directory: ${{ steps.proj.outputs.dir }}
-        run: gradle assembleDebug assembleRelease --stacktrace
+        run: |
+          set +e
+          gradle assembleDebug assembleRelease --console=plain --stacktrace > build.log 2>&1
+          code=$?
+          set -e
+          echo "exit=$code" >> "$GITHUB_OUTPUT"
+          echo "Gradle selesai dengan kode $code"
+          exit 0
+
+      - name: Ringkasan error
+        if: always()
+        working-directory: ${{ steps.proj.outputs.dir }}
+        run: |
+          {
+            echo "## Hasil build"
+            echo
+            echo "Kode keluar Gradle: ${{ steps.build.outputs.exit }}"
+            echo
+            echo "### Error kompilasi Kotlin dan resource"
+            echo '```'
+            grep -E '^e: |AAPT|error:' build.log | sed 's#file://[^ ]*/app/#app/#' | head -40 || true
+            echo '```'
+            echo
+            echo "### Penyebab dari Gradle"
+            echo '```'
+            grep -A10 'What went wrong' build.log | head -30 || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "=== RINGKASAN ERROR ==="
+          grep -E '^e: |AAPT|error:|What went wrong' -A3 build.log | head -60 || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-log
+          path: ${{ steps.proj.outputs.dir }}/build.log
+
+      - name: Gagalkan job kalau build gagal
+        if: steps.build.outputs.exit != '0'
+        run: exit 1
 
       - name: Rename APK
         working-directory: ${{ steps.proj.outputs.dir }}
