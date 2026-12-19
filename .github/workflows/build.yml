@@ -15,114 +15,77 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Siapkan project
         id: proj
         run: |
-          f=$(find . -name settings.gradle.kts -not -path './.git/*' | head -n 1)
-          if [ -z "$f" ]; then
-            z=$(find . -maxdepth 2 -iname '*.zip' -not -path './.git/*' | head -n 1)
-            if [ -z "$z" ]; then
-              echo "Tidak ada project maupun file zip di repo. Isi repo:"
-              git ls-files | head -50
-              exit 1
-            fi
-            mkdir -p _unzipped
+          set -e
+          # zip terbaru di repo (berdasarkan waktu commit)
+          z=""; zt=0
+          while IFS= read -r f; do
+            t=$(git log -1 --format=%ct -- "$f")
+            if [ "$t" -gt "$zt" ]; then zt=$t; z="$f"; fi
+          done < <(git ls-files | grep -i '\.zip$' || true)
+
+          # folder project terbaru di repo
+          d=""; dt=0
+          while IFS= read -r f; do
+            dir=$(dirname "$f")
+            t=$(git log -1 --format=%ct -- "$dir")
+            if [ "$t" -gt "$dt" ]; then dt=$t; d="$dir"; fi
+          done < <(git ls-files | grep 'settings\.gradle\.kts$' || true)
+
+          echo "zip terbaru   : ${z:-tidak ada} ($zt)"
+          echo "folder project: ${d:-tidak ada} ($dt)"
+
+          if [ -n "$z" ] && { [ -z "$d" ] || [ "$zt" -ge "$dt" ]; }; then
+            rm -rf _unzipped; mkdir _unzipped
             unzip -q "$z" -d _unzipped
             f=$(find _unzipped -name settings.gradle.kts | head -n 1)
-            if [ -z "$f" ]; then
-              echo "settings.gradle.kts tidak ada di dalam zip"
-              exit 1
-            fi
+            [ -n "$f" ] || { echo "settings.gradle.kts tidak ada di dalam $z"; exit 1; }
+            d=$(dirname "$f")
+            echo "Memakai zip: $z"
+          elif [ -n "$d" ]; then
+            echo "Memakai folder: $d"
+          else
+            echo "Tidak ada project maupun zip di repo. Isi repo:"
+            git ls-files | head -50
+            exit 1
           fi
-          echo "dir=$(dirname "$f")" >> "$GITHUB_OUTPUT"
+          echo "dir=$d" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.7'
-
-      - name: Build debug dan release APK
-        id: build
+      - name: Periksa kelengkapan file
         working-directory: ${{ steps.proj.outputs.dir }}
         run: |
-          set +e
-          gradle assembleDebug assembleRelease --console=plain --stacktrace > build.log 2>&1
-          code=$?
-          set -e
-          echo "exit=$code" >> "$GITHUB_OUTPUT"
-          echo "Gradle selesai dengan kode $code"
-          exit 0
-
-      - name: Ringkasan error
-        if: always()
-        working-directory: ${{ steps.proj.outputs.dir }}
-        run: |
-          {
-            echo "## Hasil build"
-            echo
-            echo "Kode keluar Gradle: ${{ steps.build.outputs.exit }}"
-            echo
-            echo "### Error kompilasi Kotlin dan resource"
-            echo '```'
-            grep -E '^e: |AAPT|error:' build.log | sed 's#file://[^ ]*/app/#app/#' | head -40 || true
-            echo '```'
-            echo
-            echo "### Penyebab dari Gradle"
-            echo '```'
-            grep -A10 'What went wrong' build.log | head -30 || true
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-          echo "=== RINGKASAN ERROR ==="
-          grep -E '^e: |AAPT|error:|What went wrong' -A3 build.log | head -60 || true
-
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: build-log
-          path: ${{ steps.proj.outputs.dir }}/build.log
-
-      - name: Gagalkan job kalau build gagal
-        if: steps.build.outputs.exit != '0'
-        run: exit 1
-
-      - name: Rename APK
-        working-directory: ${{ steps.proj.outputs.dir }}
-        run: |
-          mkdir -p dist
-          cp app/build/outputs/apk/debug/app-debug.apk dist/HaziCam-debug.apk
-          cp app/build/outputs/apk/release/app-release.apk dist/HaziCam-release.apk
-          cd dist && sha256sum *.apk > SHA256.txt && ls -l
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: HaziCam-APK
-          path: ${{ steps.proj.outputs.dir }}/dist/*.apk
-          compression-level: 0
-
-      - name: Pindahkan tag latest
-        if: github.event_name != 'pull_request' && !startsWith(github.ref, 'refs/tags/v')
-        run: |
-          git tag -f latest
-          git push -f origin latest
-
-      - name: Rilis build terbaru
-        if: github.event_name != 'pull_request' && !startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: latest
-          name: HaziCam (build terbaru)
-          prerelease: true
-          files: |
-            ${{ steps.proj.outputs.dir }}/dist/*.apk
-            ${{ steps.proj.outputs.dir }}/dist/SHA256.txt
-
-      - name: Rilis versi
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: ${{ steps.proj.outputs.dir }}/dist/*.apk
+          missing=""
+          for f in \
+            build.gradle.kts settings.gradle.kts gradle.properties app/build.gradle.kts \
+            app/src/main/AndroidManifest.xml \
+            app/src/main/java/com/hazi/hazicam/ConfigSheet.kt \
+            app/src/main/java/com/hazi/hazicam/ConfigStore.kt \
+            app/src/main/java/com/hazi/hazicam/FocusBrackets.kt \
+            app/src/main/java/com/hazi/hazicam/GlassFrame.kt \
+            app/src/main/java/com/hazi/hazicam/GridOverlay.kt \
+            app/src/main/java/com/hazi/hazicam/LookConfig.kt \
+            app/src/main/java/com/hazi/hazicam/Luts.kt \
+            app/src/main/java/com/hazi/hazicam/MainActivity.kt \
+            app/src/main/java/com/hazi/hazicam/ModeCarousel.kt \
+            app/src/main/java/com/hazi/hazicam/MotionPhoto.kt \
+            app/src/main/java/com/hazi/hazicam/PhotoProcessor.kt \
+            app/src/main/java/com/hazi/hazicam/Presets.kt \
+            app/src/main/java/com/hazi/hazicam/SmoothZoom.kt \
+            app/src/main/java/com/hazi/hazicam/SpringIndicator.kt \
+            app/src/main/java/com/hazi/hazicam/TrackingOverlay.kt \
+            app/src/main/res/layout/activity_main.xml \
+            app/src/main/res/layout/item_preset.xml \
+            app/src/main/res/layout/sheet_config.xml \
+            app/src/main/res/values/attrs.xml \
+            app/src/main/res/values/colors.xml \
+            app/src/main/res/values/strings.xml \
+            app/src/main/res/values/themes.xml ; do
+            [ -f "$f" ] || missing="$missing$f"$'\n'
+          done
+          echo "=== Daftar file project ==="
+          find app -t
